@@ -122,32 +122,51 @@ DeviceSummary DeviceSummary::fromTypeCPort(
 
     if (!port.isConnected()) {
         s.status = Empty;
-        s.headline = QStringLiteral("USB-C Port %1").arg(port.portNumber);
-        s.subtitle = QStringLiteral("Nothing connected");
+        s.headline = QStringLiteral("USB-C Port %1 — Nothing connected").arg(port.portNumber);
         s.icon = QStringLiteral("network-wired-disconnected");
         return s;
     }
 
-    // Default for "connected but unclassified" — overridden below once we know
-    // whether power is flowing.
-    s.icon = QStringLiteral("drive-removable-media-usb");
+    // Decide the at-a-glance status. We need this before the headline so
+    // it can reflect what's actually happening on the port (charging,
+    // data-only, both).
+    bool isCharging = false;
+    if (port.powerSupply && port.powerSupply->online &&
+        port.powerSupply->voltageNowUV && port.powerSupply->currentNowUA) {
+        // 2 W threshold filters out the trickle that some chargers leave on
+        // the line even when nothing useful is being delivered.
+        const int64_t microWatts = static_cast<int64_t>(*port.powerSupply->voltageNowUV) *
+                                   static_cast<int64_t>(*port.powerSupply->currentNowUA) / 1'000'000LL;
+        isCharging = microWatts >= 2'000'000LL;
+    }
+    const bool hasData = port.hasPartner;
 
-    s.status = Connected;
-    s.headline = QStringLiteral("USB-C Port %1").arg(port.portNumber);
+    QString statusLabel;
+    if (isCharging && hasData)
+        statusLabel = QStringLiteral("Charging + USB");
+    else if (isCharging)
+        statusLabel = QStringLiteral("Charging");
+    else if (hasData)
+        statusLabel = QStringLiteral("USB device");
+    else
+        statusLabel = QStringLiteral("Connected");
 
-    // Determine headline from what's connected
-    if (port.hasPartner && port.partner) {
-        if (port.partner->identity && !port.partner->identity->vdos.isEmpty()) {
-            auto hdr = decodeIDHeader(port.partner->identity->vdos[0]);
-            QString productLabel = productTypeLabel(hdr.ufpProductType);
-            QString vendorLabel = VendorDB::lookup(hdr.vendorId);
-            bool hasVendor = !vendorLabel.startsWith(QStringLiteral("0x"));
-            s.subtitle = hasVendor
-                ? QStringLiteral("%1 — %2").arg(vendorLabel, productLabel)
-                : productLabel;
-        } else {
-            s.subtitle = QStringLiteral("Device connected");
-        }
+    s.status = isCharging ? Charging : Connected;
+    s.icon = isCharging ? QStringLiteral("battery-good-charging")
+                        : QStringLiteral("drive-removable-media-usb");
+    s.headline = QStringLiteral("USB-C Port %1 — %2").arg(port.portNumber).arg(statusLabel);
+
+    // Subtitle: decoded partner identity when available. Otherwise leave it
+    // empty — the headline already says what the port is doing.
+    if (port.hasPartner && port.partner && port.partner->identity &&
+        !port.partner->identity->vdos.isEmpty()) {
+        auto hdr = decodeIDHeader(port.partner->identity->vdos[0]);
+        QString productLabel = productTypeLabel(hdr.ufpProductType);
+        QString vendorLabel = VendorDB::lookup(hdr.vendorId);
+        bool hasVendor = !vendorLabel.startsWith(QStringLiteral("0x"));
+        s.subtitle = hasVendor
+            ? QStringLiteral("%1 — %2").arg(vendorLabel, productLabel)
+            : productLabel;
     }
 
     // Data and power roles
@@ -193,13 +212,12 @@ DeviceSummary DeviceSummary::fromTypeCPort(
     // Live charging power from UCSI sysfs (voltage_now × current_now).
     // Independent of PD source-capability advertisements — this reflects
     // what the cable+device combo is actually negotiating right now.
+    // Status/icon for the Charging state are already set above; this just
+    // adds the detail bullet.
     if (port.powerSupply && port.powerSupply->online) {
         QString live = liveChargingLabel(*port.powerSupply);
-        if (!live.isEmpty()) {
+        if (!live.isEmpty())
             s.bullets.append(live);
-            s.status = Charging;
-            s.icon = QStringLiteral("battery-good-charging");
-        }
     }
 
     // Power Delivery
